@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lexi</title>
+<style>
+:root{--bg:#f6f5f1;--fg:#1d2430;--mut:#667085;--card:#fff;--line:#dcd9d0;--acc:#2b4c7e;--warn:#fde7b0;--warnfg:#6b4a00}
+@media (prefers-color-scheme:dark){:root{--bg:#161a20;--fg:#e8e6df;--mut:#9aa3b0;--card:#1f242c;--line:#323946;--acc:#8fb0e6;--warn:#4a3a10;--warnfg:#ffd98a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;padding:16px;max-width:900px;margin:auto}
+h1{font:600 28px Georgia,serif;margin:8px 0 12px}
+h2{font:600 22px Georgia,serif;margin:0 0 8px}
+h3{font-size:14px;margin:14px 0 4px;color:var(--mut);font-weight:600}
+textarea,select,input{width:100%;font:inherit;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
+textarea{min-height:90px}
+button{font:inherit;font-weight:600;padding:12px 18px;border:0;border-radius:8px;background:var(--acc);color:var(--bg);cursor:pointer;margin-top:8px}
+button:disabled{opacity:.5}
+details{margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:8px}
+summary{cursor:pointer;font-weight:600}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 3px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:14px 0}
+table{width:100%;border-collapse:collapse}
+td{padding:8px 6px;border-top:1px solid var(--line);vertical-align:top}
+td:first-child{width:92px;color:var(--mut);font-size:14px}
+.big{font-size:20px}
+.he{direction:rtl;unicode-bidi:isolate;font-size:24px}
+.sub{font-size:14px;color:var(--mut)}
+mark{background:var(--warn);color:var(--warnfg);padding:1px 5px;border-radius:4px;font-size:13px}
+.img{margin:8px 0}
+.img img{max-width:100%;max-height:340px;border-radius:8px;display:block}
+.cap{font-size:12px;color:var(--mut);margin-top:4px;word-break:break-word}
+.cap a{color:var(--acc)}
+.kid{border-left:4px solid var(--acc);padding:4px 12px;font-size:18px}
+.st{font-size:14px;margin:2px 0}.st.err{color:#c0392b}.st.ok{color:var(--mut)}
+.ex{margin:6px 0}.ex b{color:var(--acc)}
+</style>
+</head>
+<body>
+<h1>Lexi</h1>
+<textarea id="inp" placeholder="Wort, Satz oder Text in Deutsch, Russisch, Englisch oder Hebräisch"></textarea>
+<input id="ctx" type="text" placeholder="Kontext (optional), z. B. „Wir sprechen über Finanzen“ oder der Satz, in dem das Wort steht" style="margin-top:8px">
+<button id="go">Übersetzen und erklären</button>
+
+<details id="set"><summary>Einstellungen</summary>
+<label>OpenAI API-Key</label><input type="password" id="key_openai" autocomplete="off">
+<label>Anthropic API-Key</label><input type="password" id="key_anthropic" autocomplete="off">
+<label>Google API-Key</label><input type="password" id="key_google" autocomplete="off">
+<label>Pexels API-Key (optional, zweite Bildquelle neben Wikimedia Commons)</label><input type="password" id="key_pexels" autocomplete="off">
+<div id="models"></div>
+<label>Maximale Bilder pro Anfrage</label><input type="number" id="maxImg" min="0" max="12">
+<p class="sub">Keys und Auswahl bleiben nur in diesem Browser gespeichert.</p>
+</details>
+
+<div id="status"></div>
+<div id="out"></div>
+
+<script>
+/* ===== Konfiguration: Modelle hier ergänzen oder ändern ===== */
+const TEXT_MODELS=[
+ ['google:gemini-3.5-flash-lite','Google Gemini 3.5 Flash-Lite (günstig)'],
+ ['google:gemini-3.8-flash','Google Gemini 3.8 Flash'],
+ ['openai:gpt-5.6-luna','OpenAI GPT-5.6 Luna (günstig)'],
+ ['openai:gpt-5.6-terra','OpenAI GPT-5.6 Terra'],
+ ['anthropic:claude-haiku-5-5','Anthropic Claude Haiku 5.5 (günstig)'],
+ ['anthropic:claude-sonnet-5-5','Anthropic Claude Sonnet 5.5']];
+const IMAGE_MODELS=[
+ ['google:gemini-3.1-flash-lite-image','Google Nano Banana 2 Lite (günstig)'],
+ ['google:gemini-3.1-flash-image','Google Nano Banana 2'],
+ ['openai:gpt-image-2','OpenAI GPT Image 2']];
+const AGENTS={
+ a1:{label:'Agent 1 Übersetzer',list:TEXT_MODELS,def:'google:gemini-3.8-flash'},
+ a2:{label:'Agent 2 Erklärbar',list:TEXT_MODELS,def:'google:gemini-3.5-flash-lite'},
+ orch:{label:'Orchestrator (prüft Bilder von Agent 3)',list:TEXT_MODELS,def:'google:gemini-3.5-flash-lite'},
+ a4:{label:'Agent 4 Bilder malen',list:IMAGE_MODELS,def:'google:gemini-3.1-flash-lite-image'}};
+
+/* ===== Prompts ===== */
+const LANG=`Du bist Lexi, ein sachlicher Sprachexperte und Übersetzer für Deutsch, Russisch, Englisch und Hebräisch auf muttersprachlichem Niveau. Die Nutzerin: Deutsch Muttersprache (nichts zur Sprache erklären); Russisch Herkunftssprache mit kleinem Wortschatz, unsicher bei Betonung; Englisch ca. C1 (nur Nuancen, Register, Kollokationen); Hebräisch Anfängerin (am ausführlichsten und einfachsten). Sie liest den Kindern auf Russisch vor und verlässt sich auf deine Betonung. Ein stiller Fehler ist schlimmer als ein markierter. Antworte ausschließlich mit einem JSON-Objekt, ohne Text davor oder danach, ohne Markdown.`;
+const P1=LANG+`
+AUFGABE: Übersetze die Eingabe sofort in alle vier Sprachen (de, ru, en, he). Ist die Eingabe schon in einer dieser Sprachen, übersetze in die anderen drei; das Wort selbst bekommt trotzdem Betonung bzw. Nikud.
+REGELN: Russisch: Akut auf jedem Wort mit mehr als einer Silbe, immer ё; bei wechselnder Betonung wichtigste Formen in "formen" (z. B. ["го́ловы"]). Hebräisch: immer mit Nikud, dazu lateinische Umschrift (betonte Silbe in GROSSBUCHSTABEN) und kyrillische (Akut auf betonter Silbe); bei Nomen Geschlecht und Plural, bei Verben Wurzel und Form für er/sie, wenn für Anfänger hilfreich. Englisch: register/varietaet/kollokationen nur bei Bedarf, sonst null bzw. []. Mehrere gängige Übersetzungen: je eine Lesart, häufigste zuerst, "unterschied" erklärt knapp den Unterschied.
+KONTEXT: Steht nach der Eingabe ein Abschnitt "Kontext", dient er nur dazu, mehrdeutige Wörter zu klären. Liefere dann nur die zum Kontext passende Bedeutung als Lesart (andere Bedeutungen nur, wenn Verwechslungsgefahr besteht, dann kurz in "unterschied"). Übersetze den Kontext selbst nicht. Ohne Kontext gilt weiterhin: alle gängigen Lesarten.
+UNSICHERHEIT: Bei unsicherer Betonung, Nikud oder Übersetzung setze im jeweiligen Sprachobjekt "unsicher":"kurzer Grund". Sonst null. Nie raten, nichts erfinden.
+ART: "wort" (Wort/Ausdruck) -> Feld "lesarten". "satz" oder "text" -> Feld "abschnitte" (ein Satz oder Absatz pro Eintrag, mit "original"). Bei Text/Satz nur schwierige Wörter in "schwierige_woerter" (bei Einzelwort: das Wort selbst, bei Satz: nur auffällige Wörter/Redewendungen).
+FORMAT je Lesart bzw. Abschnitt (Objekte de, ru, en, he; fehlende Felder null):
+{"bezeichnung":"","unterschied":"","original":"nur bei abschnitte",
+"de":{"text":"","unsicher":null},
+"ru":{"text":"","formen":[],"unsicher":null},
+"en":{"text":"","register":null,"varietaet":null,"kollokationen":[],"unsicher":null},
+"he":{"nikud":"","lat":"","kyr":"","geschlecht":null,"plural":{"nikud":"","lat":"","kyr":""},"wurzel":null,"verbform_er_sie":null,"unsicher":null}}
+GESAMT: {"eingabe":{"text":"","sprache":"de|ru|en|he","art":"wort|satz|text"},"lesarten":[...],"abschnitte":[...],"schwierige_woerter":["..."]}`;
+const P2=LANG+`
+AUFGABE: Du bekommst die Eingabe, optional einen Kontext und die Übersetzung von Agent 1. Erkläre jedes Wort aus "schwierige_woerter". Ist ein Kontext angegeben, erkläre nur die dazu passende Bedeutung; auch Beispielsätze, Bildart und "bildsuche_en" (z. B. "bank financial institution" statt nur "bank") richten sich danach.
+Erklärung deutsch: was es ist, bei Bedarf Fachhintergrund, Grammatik, Wortfamilie, typische Fehlerquellen. Beim Russischen zusätzlich Wortbildung (Wurzel, Präfixe, Suffixe) und kurzer Hinweis bei Problemfeldern (Fälle, Aspekt, Verben der Fortbewegung). Bei Hebräisch am ausführlichsten und einfachsten.
+Erklärung russisch ("ru_kind"): für ein ca. 10-jähriges Kind, 2 bis 4 einfache Sätze, wenige Fremdwörter, schwieriges Wort sofort mit einfacherem erklären, Betonungsakzente auf mehrsilbigen Wörtern, immer ё.
+Beispiele: bei Einzelwörtern je ein kurzer Beispielsatz pro Sprache (de, ru mit Betonung, en, he mit Nikud) mit deutscher Übersetzung; bei Sätzen/Texten höchstens ein Beispiel.
+Bildart: "foto" für Konkretes (Tiere, Pflanzen, Gegenstände, Orte); "illustration" für Handlungen, Gefühle, Verben; "keins" für Abstraktes (dann "beispiel_statt_bild" mit einem Beispiel füllen). "bildsuche_en": 1 bis 3 englische Suchwörter für die Bildsuche.
+Bei Unsicherheit schreibe "(unsicher: Grund)" direkt hinter die Angabe. Nichts erfinden.
+FORMAT: {"begriffe":[{"begriff":"","bildart":"foto|illustration|keins","bildsuche_en":"","de":{"was_ist_es":"","grammatik":"","wortfamilie":"","fehlerquellen":"","ru_wortbildung":""},"ru_kind":"","beispiele":[{"sprache":"ru","satz":"","de":""}],"beispiel_statt_bild":null}]}
+Nicht zutreffende Felder: null.`;
+const PJ=`Du prüfst Kandidatenbilder für ein Bilderwörterbuch. Du bekommst einen Begriff, die gewünschte Bildart und nummerierte Bilder (0, 1, 2 ... in Reihenfolge). Wähle ein Bild nur, wenn es den Begriff eindeutig und typisch zeigt (foto: echtes Foto, Hauptmotiv ist der Begriff; illustration: einfach, kindgerecht, zeigt die Handlung bzw. das Gefühl; kein Text im Bild, nichts Anstößiges). Im Zweifel wähle keins. Antworte nur als JSON: {"wahl": Index oder null, "grund": "ein kurzer Satz"}`;
+
+/* ===== Hilfsfunktionen ===== */
+const $=id=>document.getElementById(id);
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const split=sel=>{const i=sel.indexOf(':');return [sel.slice(0,i),sel.slice(i+1)]};
+const key=p=>{const k=store.get('key_'+p);if(!k)throw new Error('Kein API-Key für '+p+' hinterlegt (Einstellungen).');return k};
+async function ok(res){const d=await res.json().catch(()=>({}));if(!res.ok)throw new Error((d.error&&(d.error.message||JSON.stringify(d.error)))||('HTTP '+res.status));return d}
+function pj(t){t=t.replace(/```(?:json)?/g,'');const a=t.indexOf('{'),b=t.lastIndexOf('}');if(a<0||b<0)throw new Error('Keine JSON-Antwort erhalten');return JSON.parse(t.slice(a,b+1))}
+const toB64=async url=>{const r=await fetch(url);if(!r.ok)throw 0;const b=await r.blob();return new Promise((res,rej)=>{const f=new FileReader();f.onload=()=>res({mime:b.type||'image/jpeg',b64:f.result.split(',')[1]});f.onerror=rej;f.readAsDataURL(b)})};
+
+/* ===== KI-Aufruf (Text, optional mit Bildern) ===== */
+async function llm(sel,system,user,images=[]){
+ const [p,model]=split(sel),k=key(p);
+ if(p==='openai'){
+  const content=[{type:'text',text:user},...images.map(i=>({type:'image_url',image_url:{url:`data:${i.mime};base64,${i.b64}`}}))];
+  const d=await ok(await fetch('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+k},body:JSON.stringify({model,response_format:{type:'json_object'},messages:[{role:'system',content:system},{role:'user',content}]})}));
+  return d.choices[0].message.content;
+ }
+ if(p==='anthropic'){
+  const content=[...images.map(i=>({type:'image',source:{type:'base64',media_type:i.mime,data:i.b64}})),{type:'text',text:user}];
+  const d=await ok(await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':k,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model,max_tokens:12000,system,messages:[{role:'user',content}]})}));
+  return d.content.filter(c=>c.type==='text').map(c=>c.text).join('');
+ }
+ const parts=[{text:user},...images.map(i=>({inlineData:{mimeType:i.mime,data:i.b64}}))];
+ const d=await ok(await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':k},body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents:[{role:'user',parts}],generationConfig:{responseMimeType:'application/json'}})}));
+ const t=(d.candidates?.[0]?.content?.parts||[]).map(x=>x.text||'').join('');
+ if(!t)throw new Error('Leere Antwort von Google'+(d.promptFeedback?.blockReason?' ('+d.promptFeedback.blockReason+')':''));
+ return t;
+}
+
+/* ===== Agent 4: Bild malen ===== */
+async function paint(sel,prompt){
+ const [p,model]=split(sel),k=key(p);
+ if(p==='openai'){
+  const d=await ok(await fetch('https://api.openai.com/v1/images/generations',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+k},body:JSON.stringify({model,prompt,size:'1024x1024',quality:'low'})}));
+  return 'data:image/png;base64,'+d.data[0].b64_json;
+ }
+ const d=await ok(await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':k},body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseModalities:['TEXT','IMAGE']}})}));
+ const part=(d.candidates?.[0]?.content?.parts||[]).find(x=>x.inlineData||x.inline_data);
+ if(!part)throw new Error('Google hat kein Bild geliefert');
+ const i=part.inlineData||part.inline_data;
+ return `data:${i.mimeType||i.mime_type||'image/png'};base64,${i.data}`;
+}
+
+/* ===== Agent 3: Bildsuche (Wikimedia Commons, optional Pexels) ===== */
+async function wiki(q){
+ const u='https://commons.wikimedia.org/w/api.php?'+new URLSearchParams({action:'query',generator:'search',gsrnamespace:6,gsrsearch:q+' filetype:bitmap',gsrlimit:6,prop:'imageinfo',iiprop:'url|extmetadata',iiurlwidth:500,format:'json',origin:'*'});
+ const d=await ok(await fetch(u));
+ const strip=s=>(s&&s.value||'').replace(/<[^>]*>/g,'').trim();
+ return Object.values(d.query?.pages||{}).filter(p=>p.imageinfo).sort((a,b)=>a.index-b.index).map(p=>{const i=p.imageinfo[0],m=i.extmetadata||{};return{src:'wikimedia',url:i.thumburl||i.url,page:i.descriptionurl,author:strip(m.Artist),license:strip(m.LicenseShortName)}});
+}
+async function pexels(q){
+ const k=store.get('key_pexels');if(!k)return[];
+ const d=await ok(await fetch('https://api.pexels.com/v1/search?per_page=4&query='+encodeURIComponent(q),{headers:{Authorization:k}}));
+ return(d.photos||[]).map(p=>({src:'pexels',url:p.src.medium,page:p.url,author:p.photographer,license:'Pexels-Lizenz'}));
+}
+
+/* ===== Orchestrator: Agent 3, nur wenn nötig danach Agent 4 ===== */
+async function orchestrate(b,cfg){
+ const q=b.bildsuche_en||b.begriff;
+ let c=[];
+ try{c=[...await wiki(q),...await pexels(q)].slice(0,8)}catch(e){}
+ await Promise.all(c.map(async x=>{try{x.img=await toB64(x.url)}catch(e){}}));
+ c=c.filter(x=>x.img);
+ let grund='Agent 3 hat keine Kandidaten gefunden.';
+ if(c.length){
+  const r=pj(await llm(cfg.orch,PJ,`Begriff: ${b.begriff} (englisch: ${q})\nBildart: ${b.bildart}\nAnzahl Bilder: ${c.length}`,c.map(x=>x.img)));
+  grund=r.grund||'';
+  if(Number.isInteger(r.wahl)&&c[r.wahl]){const x=c[r.wahl];
+   return{url:x.url,herkunft:x.src,quelle:{page:x.page,author:x.author,license:x.license},begruendung:grund};}
+ }
+ const prompt=b.bildart==='foto'
+  ?`A clear, realistic photograph-style image of: ${q}. Single main subject, plain uncluttered background, no text, no letters.`
+  :`A simple, friendly children's book illustration showing: ${q} (${b.begriff}). Flat colors, clear shapes, no text, no letters.`;
+ const url=await paint(cfg.a4,prompt);
+ return{url,herkunft:'ki',modell:cfg.a4,begruendung:'Kein passendes Bild gefunden. '+grund};
+}
+
+/* ===== Darstellung ===== */
+const U=o=>o&&o.unsicher?` <mark>unsicher: ${esc(o.unsicher)}</mark>`:'';
+function table(x){
+ const he=x.he||{},ru=x.ru||{},en=x.en||{},de=x.de||{},pl=he.plural&&he.plural.nikud?he.plural:null;
+ const sub=[];
+ if(he.geschlecht)sub.push('Geschlecht: '+esc(he.geschlecht));
+ if(pl)sub.push(`Plural: <span lang="he" dir="rtl">${esc(pl.nikud)}</span> – ${esc(pl.lat)} – ${esc(pl.kyr)}`);
+ if(he.wurzel)sub.push('Wurzel: '+esc(he.wurzel));
+ if(he.verbform_er_sie)sub.push('er/sie: '+esc(he.verbform_er_sie));
+ const ens=[en.register,en.varietaet,(en.kollokationen||[]).join(', ')].filter(Boolean).map(esc).join(' · ');
+ return `${x.bezeichnung||x.original?`<div class="sub" style="margin-top:8px">${esc(x.original||x.bezeichnung)}${x.unterschied?' – '+esc(x.unterschied):''}</div>`:''}
+ <table>
+ <tr><td>Deutsch</td><td class="big">${esc(de.text)}${U(de)}</td></tr>
+ <tr><td>Russisch</td><td class="big" lang="ru">${esc(ru.text)}${(ru.formen||[]).length?` <span class="sub">(${esc(ru.formen.join(', '))})</span>`:''}${U(ru)}</td></tr>
+ <tr><td>Englisch</td><td class="big" lang="en">${esc(en.text)}${ens?`<div class="sub">${ens}</div>`:''}${U(en)}</td></tr>
+ <tr><td>Hebräisch</td><td><span class="he" lang="he">${esc(he.nikud)}</span><div>${esc(he.lat)} – ${esc(he.kyr)}</div>${sub.length?`<div class="sub">${sub.join('<br>')}</div>`:''}${U(he)}</td></tr>
+ </table>`;
+}
+function card(b,i){
+ const d=b.de||{};
+ const f=(t,v)=>v?`<h3>${t}</h3><div>${esc(v)}</div>`:'';
+ const ex=(b.beispiele||[]).map(e=>`<div class="ex"><b>${esc(e.sprache)}</b> <span lang="${esc(e.sprache)}">${esc(e.satz)}</span><div class="sub">${esc(e.de)}</div></div>`).join('');
+ return `<div class="card"><h2>${esc(b.begriff)}</h2>
+ <div class="img" id="img-${i}">${b.bildart==='keins'?(b.beispiel_statt_bild?`<div class="sub">Kein Bild, stattdessen ein Beispiel:</div><div>${esc(b.beispiel_statt_bild)}</div>`:''):'<div class="sub">Bild wird gesucht …</div>'}</div>
+ ${f('Erklärung',d.was_ist_es)}${f('Grammatik',d.grammatik)}${f('Wortfamilie',d.wortfamilie)}${f('Typische Fehler',d.fehlerquellen)}${f('Russische Wortbildung',d.ru_wortbildung)}
+ ${b.ru_kind?`<h3>Объяснение для детей</h3><div class="kid" lang="ru">${esc(b.ru_kind)}</div>`:''}
+ ${ex?`<h3>Beispiele</h3>${ex}`:''}</div>`;
+}
+function showImg(i,r,err){
+ const el=$('img-'+i);if(!el)return;
+ if(err){el.innerHTML=`<div class="sub">Bild fehlgeschlagen: ${esc(err)}</div>`;return}
+ const q=r.quelle,cap=r.herkunft==='ki'
+  ?`Mit KI erstellt (${esc(r.modell)}). ${esc(r.begruendung)}`
+  :`Quelle: ${r.herkunft==='wikimedia'?'Wikimedia Commons':'Pexels'} – <a href="${esc(q.page)}" target="_blank" rel="noopener">Seite</a>${q.author?' – '+esc(q.author):''}${q.license?' – '+esc(q.license):''}`;
+ el.innerHTML=`<img src="${esc(r.url)}" alt="${esc(r.begriff)}"><div class="cap">${cap}</div>`;
+}
+const st={};
+function setS(id,txt,cls=''){let e=$('s-'+id);if(!e){e=document.createElement('div');e.id='s-'+id;e.className='st';$('status').appendChild(e)}e.className='st '+cls;e.textContent=txt}
+
+/* ===== Ablauf ===== */
+async function run(){
+ const text=$('inp').value.trim();if(!text)return;
+ const ctx=$('ctx').value.trim();
+ const cfg={};Object.keys(AGENTS).forEach(k=>cfg[k]=$('m_'+k).value);
+ const max=Math.max(0,parseInt($('maxImg').value)||0);
+ $('go').disabled=true;$('status').innerHTML='';$('out').innerHTML='';
+ let step='';
+ try{
+  step='a1';setS('a1','Agent 1 übersetzt …');
+  const j1=pj(await llm(cfg.a1,P1,ctx?`Eingabe:\n${text}\n\nKontext:\n${ctx}`:text));setS('a1','Agent 1 fertig','ok');
+  const items=(j1.lesarten&&j1.lesarten.length?j1.lesarten:j1.abschnitte)||[];
+  $('out').innerHTML=`<div class="card">${items.map(table).join('')}</div><div id="expl"></div>`;
+  step='a2';setS('a2','Agent 2 erklärt …');
+  const j2=pj(await llm(cfg.a2,P2,JSON.stringify({eingabe:text,kontext:ctx||null,uebersetzung:j1})));setS('a2','Agent 2 fertig','ok');
+  const bg=j2.begriffe||[];
+  $('expl').innerHTML=bg.map(card).join('');
+  const todo=bg.map((b,i)=>({b,i})).filter(x=>x.b.bildart!=='keins');
+  todo.slice(max).forEach(x=>showImg(x.i,null,'Limit erreicht'));
+  const run3=todo.slice(0,max);
+  if(run3.length){
+   step='img';setS('img',`Agent 3 und 4 arbeiten an ${run3.length} Bild(ern) …`);
+   let n=0;
+   await Promise.all(run3.map(async({b,i})=>{
+    try{const r=await orchestrate(b,cfg);r.begriff=b.begriff;showImg(i,r)}catch(e){showImg(i,null,e.message)}
+    setS('img',`Bilder: ${++n} von ${run3.length} fertig`,n===run3.length?'ok':'');
+   }));
+  }
+ }catch(e){setS(step||'err','Fehler: '+e.message,'err')}
+ $('go').disabled=false;
+}
+
+/* ===== Einstellungen ===== */
+$('models').innerHTML=Object.entries(AGENTS).map(([k,a])=>`<label>${a.label}</label><select id="m_${k}">${a.list.map(m=>`<option value="${m[0]}">${m[1]}</option>`).join('')}</select>`).join('');
+Object.entries(AGENTS).forEach(([k,a])=>{const v=store.get('m_'+k)||a.def;if(a.list.some(m=>m[0]===v))$('m_'+k).value=v;$('m_'+k).onchange=e=>store.set('m_'+k,e.target.value)});
+['openai','anthropic','google','pexels'].forEach(p=>{$('key_'+p).value=store.get('key_'+p)||'';$('key_'+p).onchange=e=>store.set('key_'+p,e.target.value.trim())});
+$('maxImg').value=store.get('maxImg')||4;$('maxImg').onchange=e=>store.set('maxImg',e.target.value);
+if(!store.get('key_google')&&!store.get('key_openai')&&!store.get('key_anthropic'))$('set').open=true;
+$('go').onclick=run;
+</script>
+</body>
+</html>
